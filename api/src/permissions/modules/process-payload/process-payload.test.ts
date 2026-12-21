@@ -323,3 +323,87 @@ test('Checks validation rules against payload with defaults', async () => {
 		'field-a': 2,
 	});
 });
+
+test('Allows payload granted by a permission without validation when another permission validation fails', async () => {
+	const schema = new SchemaBuilder()
+		.collection('collection-a', (c) => {
+			c.field('field-a').id();
+		})
+		.build();
+
+	const acc = { admin: false } as unknown as Accountability;
+
+	vi.mocked(fetchPermissions).mockResolvedValue([
+		{ fields: ['*'], validation: { 'field-a': { _nnull: true } } } as unknown as Permission,
+		{ fields: ['*'], validation: null } as unknown as Permission,
+	]);
+
+	await expect(
+		processPayload(
+			{ accountability: acc, action: 'create', collection: 'collection-a', payload: {}, nested: [] },
+			{ schema } as Context,
+		),
+	).resolves.toEqual({});
+});
+
+test('Allows payload when one of multiple permission validations passes', async () => {
+	const schema = new SchemaBuilder()
+		.collection('collection-a', (c) => {
+			c.field('field-a').integer().primary();
+		})
+		.build();
+
+	const acc = { admin: false } as unknown as Accountability;
+
+	vi.mocked(fetchPermissions).mockResolvedValue([
+		{ fields: ['field-a'], validation: { 'field-a': { _eq: 1 } } } as unknown as Permission,
+		{ fields: ['field-a'], validation: { 'field-a': { _eq: 2 } } } as unknown as Permission,
+	]);
+
+	await expect(
+		processPayload(
+			{
+				accountability: acc,
+				action: 'create',
+				collection: 'collection-a',
+				payload: { 'field-a': 1 },
+				nested: [],
+			},
+			{ schema } as Context,
+		),
+	).resolves.toEqual({ 'field-a': 1 });
+});
+
+test('Still validates fields only granted by a permission whose validation fails', async () => {
+	const schema = new SchemaBuilder()
+		.collection('collection-a', (c) => {
+			c.field('field-a').id();
+			c.field('field-b').integer();
+		})
+		.build();
+
+	const acc = { admin: false } as unknown as Accountability;
+
+	vi.mocked(fetchPermissions).mockResolvedValue([
+		{ fields: ['field-a'], validation: null } as unknown as Permission,
+		{ fields: ['field-b'], validation: { 'field-b': { _eq: 1 } } } as unknown as Permission,
+	]);
+
+	try {
+		await processPayload(
+			{
+				accountability: acc,
+				action: 'create',
+				collection: 'collection-a',
+				payload: { 'field-a': 1, 'field-b': 2 },
+				nested: [],
+			},
+			{ schema } as Context,
+		);
+
+		expect(true).toBe(false);
+	} catch (errors: any) {
+		expect(errors.length).toBe(1);
+		expect(errors[0]).toBeInstanceOf(FailedValidationError);
+	}
+});

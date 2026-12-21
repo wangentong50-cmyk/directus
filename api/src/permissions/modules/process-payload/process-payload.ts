@@ -29,6 +29,7 @@ export interface ProcessPayloadOptions {
 export async function processPayload(options: ProcessPayloadOptions, context: Context) {
 	let permissions;
 	let permissionValidationRules: (Filter | null)[] = [];
+	let payloadWithPresets = options.payload;
 
 	let policies: string[] = [];
 
@@ -44,18 +45,45 @@ export async function processPayload(options: ProcessPayloadOptions, context: Co
 			throw createCollectionForbiddenError('', options.collection);
 		}
 
-		const fieldsAllowed = uniq(permissions.map(({ fields }) => fields ?? []).flat());
+		const presets = permissions.map((permission) => permission.presets);
 
-		if (fieldsAllowed.includes('*') === false) {
-			const fieldsUsed = Object.keys(options.payload);
-			const notAllowed = difference(fieldsUsed, fieldsAllowed);
+		payloadWithPresets = assign({}, ...presets, options.payload);
+
+		// Permissions from different policies are alternatives: a permission only
+		// constrains the payload when the fields it grants are actually needed.
+		// If the permissions whose validation passes already grant every used
+		// field, the validation of the remaining permissions must not forbid
+		// the payload.
+		const passingPermissions = permissions.filter(
+			({ validation }) =>
+				!validation ||
+				Object.keys(validation).length === 0 ||
+				validatePayload(validation, payloadWithPresets).length === 0,
+		);
+
+		const fieldsUsed = Object.keys(options.payload);
+
+		const fieldsGrantedBy = (grants: typeof permissions) => uniq(grants.map(({ fields }) => fields ?? []).flat());
+
+		const fieldsGrantedByPassing = fieldsGrantedBy(passingPermissions);
+
+		const uncoveredFields = fieldsGrantedByPassing.includes('*') ? [] : difference(fieldsUsed, fieldsGrantedByPassing);
+
+		if (uncoveredFields.length > 0) {
+			const fieldsGrantedByAll = fieldsGrantedBy(permissions);
+
+			const notAllowed = fieldsGrantedByAll.includes('*') ? [] : difference(fieldsUsed, fieldsGrantedByAll);
 
 			if (notAllowed.length > 0) {
 				throw createFieldsForbiddenError('', options.collection, notAllowed);
 			}
-		}
 
-		permissionValidationRules = permissions.map(({ validation }) => validation);
+			// The uncovered fields are only granted by permissions whose
+			// validation fails, so surface those validation errors below.
+			permissionValidationRules = permissions
+				.filter((permission) => !passingPermissions.includes(permission))
+				.map(({ validation }) => validation);
+		}
 	}
 
 	const fields = Object.values(context.schema.collections[options.collection]?.fields ?? {});
@@ -100,10 +128,6 @@ export async function processPayload(options: ProcessPayloadOptions, context: Co
 			fieldValidationRules.push(validationFilter);
 		}
 	}
-
-	const presets = (permissions ?? []).map((permission) => permission.presets);
-
-	const payloadWithPresets = assign({}, ...presets, options.payload);
 
 	const validationRules = [...fieldValidationRules, ...permissionValidationRules].filter((rule): rule is Filter => {
 		if (rule === null) return false;
