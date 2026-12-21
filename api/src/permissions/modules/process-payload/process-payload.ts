@@ -55,7 +55,37 @@ export async function processPayload(options: ProcessPayloadOptions, context: Co
 			}
 		}
 
-		permissionValidationRules = permissions.map(({ validation }) => validation);
+		const presets = permissions.map((permission) => permission.presets);
+		const payloadWithPresets = assign({}, ...presets, options.payload);
+
+		// Permissions are alternative grants: a permission whose validation passes (or that has
+		// no validation) authorizes the fields it covers, so the validation rules of the other
+		// permissions must not forbid a payload that such a permission already allows. Only
+		// enforce the validation of a failing permission when the payload uses a field that no
+		// passing permission covers.
+		const passingPermissions = permissions.filter(
+			({ validation }) =>
+				!validation || Object.keys(validation).length === 0 || validatePayload(validation, payloadWithPresets).length === 0,
+		);
+
+		const fieldsCoveredByPassingPermissions = uniq(passingPermissions.map(({ fields }) => fields ?? []).flat());
+		const fieldsUsed = Object.keys(options.payload);
+
+		const uncoveredFields = fieldsCoveredByPassingPermissions.includes('*')
+			? []
+			: difference(fieldsUsed, fieldsCoveredByPassingPermissions);
+
+		if (passingPermissions.length === 0 || uncoveredFields.length > 0) {
+			permissionValidationRules = permissions
+				.filter(
+					(permission) =>
+						!passingPermissions.includes(permission) &&
+						(passingPermissions.length === 0 ||
+							(permission.fields ?? []).includes('*') ||
+							(permission.fields ?? []).some((field) => uncoveredFields.includes(field))),
+				)
+				.map(({ validation }) => validation);
+		}
 	}
 
 	const fields = Object.values(context.schema.collections[options.collection]?.fields ?? {});
