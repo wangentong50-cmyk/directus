@@ -6,7 +6,7 @@ import { LogsStream } from './logs-stream.js';
 
 vi.mock('../bus/index.js', () => ({
 	useBus: vi.fn().mockReturnValue({
-		publish: vi.fn(),
+		publish: vi.fn().mockResolvedValue(undefined),
 	}),
 }));
 
@@ -123,3 +123,20 @@ test('Escapes quotes in error messages', () => {
 
 	expect(messenger.publish).toBeCalledWith('logs', JSON.stringify({ log, nodeId: 'a-nanoid' }));
 });
+
+test.each([false, 'basic', 'http'] as const)(
+	'Does not throw or leak an unhandled rejection when publishing fails (pretty: %s)',
+	async (pretty) => {
+		const messenger = useBus();
+		vi.mocked(messenger.publish).mockRejectedValueOnce(new Error('Redis unavailable'));
+		const logStream = new LogsStream(pretty);
+		const callback = vi.fn();
+
+		expect(() => logStream._write(JSON.stringify(sample.log), '', callback)).not.toThrow();
+		expect(callback).toHaveBeenCalledOnce();
+
+		// Let the rejected publish promise settle; without a catch handler this
+		// surfaces as an unhandled rejection and crashes the process.
+		await new Promise((resolve) => setImmediate(resolve));
+	},
+);
