@@ -323,3 +323,66 @@ test('Checks validation rules against payload with defaults', async () => {
 		'field-a': 2,
 	});
 });
+
+test('Does not forbid creation when another permission without validation allows all fields', async () => {
+	const schema = new SchemaBuilder()
+		.collection('collection-a', (c) => {
+			c.field('field-a').string();
+			c.field('field-b').string();
+		})
+		.build();
+
+	const acc = { admin: false } as unknown as Accountability;
+
+	vi.mocked(fetchPermissions).mockResolvedValue([
+		{ fields: ['*'], validation: { 'field-a': { _nnull: true } } } as unknown as Permission,
+		{ fields: ['*'], validation: null } as unknown as Permission,
+	]);
+
+	await expect(
+		processPayload(
+			{
+				accountability: acc,
+				action: 'create',
+				collection: 'collection-a',
+				payload: { 'field-b': 'x' },
+				nested: [],
+			},
+			{ schema } as Context,
+		),
+	).resolves.toEqual({ 'field-b': 'x' });
+});
+
+test('Still enforces validation of a permission that provides a field no passing permission covers', async () => {
+	const schema = new SchemaBuilder()
+		.collection('collection-a', (c) => {
+			c.field('field-a').integer();
+			c.field('field-b').integer();
+		})
+		.build();
+
+	const acc = { admin: false } as unknown as Accountability;
+
+	vi.mocked(fetchPermissions).mockResolvedValue([
+		{ fields: ['field-a'], validation: { 'field-a': { _eq: 1 } } } as unknown as Permission,
+		{ fields: ['field-b'], validation: null } as unknown as Permission,
+	]);
+
+	try {
+		await processPayload(
+			{
+				accountability: acc,
+				action: 'create',
+				collection: 'collection-a',
+				payload: { 'field-a': 2, 'field-b': 3 },
+				nested: [],
+			},
+			{ schema } as Context,
+		);
+
+		expect(true).toBe(false);
+	} catch (errors: any) {
+		expect(errors.length).toBe(1);
+		expect(errors[0]).toBeInstanceOf(FailedValidationError);
+	}
+});
